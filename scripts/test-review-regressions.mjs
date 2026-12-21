@@ -39,6 +39,21 @@ test('unsupported rich text fails before any artifact upload', async () => {
   assert.equal(uploads.size, 0);
 });
 
+test('publishing identifies the block with an unsupported URL import before any upload', async () => {
+  const graph = fixture();
+  const url = 'https://example.test/label.js';
+  Object.assign(graph.site_symbols[0], {
+    name: 'Hero banner',
+    html: '<h1>{label}</h1>',
+    js: `import label from '${url}';`
+  });
+  const uploads = new Map();
+  await assert.rejects(publish(graph, { uploads }), error =>
+    error.message.includes('Block "Hero banner"') && error.message.includes(url) && error.message.includes('Publish from the Primo editor')
+  );
+  assert.equal(uploads.size, 0);
+});
+
 test('top-level site aliases resolve their target without recursively rebuilding unrelated roots', async () => {
   const graph = fixture();
   graph.site_fields = [

@@ -194,6 +194,7 @@ type SiteGraph = {
 
 type ComponentInput = {
 	filename: string;
+	blockName: string;
 	html: string;
 	js: string;
 	css: string;
@@ -231,13 +232,14 @@ function dependencyVersion(name: string): string {
 		directory = parent;
 	}
 }
-const rendererDependencies = ["markdown-it", "zeed-dom", "postcss", "postcss-nested",
+const rendererDependencies = ["domino", "markdown-it", "postcss", "postcss-nested",
 	...Object.keys(JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8")).dependencies)
 		.filter((name) => name.startsWith("@tiptap/"))].sort();
 const COMPILER_PROFILE = ["mcp-publish-v1", svelteCompiler.VERSION, esbuild.version, PRIMO_BASELINE_CSS,
 	rendererDependencies.map((name) => [name, dependencyVersion(name)]),
 	createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url)))
 		.update(readFileSync(new URL("./publish-rich-text.js", import.meta.url)))
+		.update(readFileSync(new URL("./publish-rich-text-extensions.js", import.meta.url)))
 		.update(readFileSync(new URL("./publish-cache.js", import.meta.url))).digest("hex")];
 function inputHash(value: unknown): string {
 	return createHash("sha256").update(JSON.stringify([COMPILER_PROFILE, value])).digest("hex");
@@ -288,6 +290,7 @@ export async function compileAndUploadPublishArtifacts(
 
 	try {
 		const symbolArtifacts = await compileSymbols(graph, tempDir);
+		const pageArtifacts = await compilePages(graph, tempDir, symbolVersions(symbolArtifacts));
 		const changedSymbols = symbolArtifacts.filter((artifact) => artifact.js !== undefined);
 		await Promise.all(
 			changedSymbols.map((artifact) =>
@@ -296,7 +299,6 @@ export async function compileAndUploadPublishArtifacts(
 			)
 		);
 
-		const pageArtifacts = await compilePages(graph, tempDir, symbolVersions(symbolArtifacts));
 		const changedPages = pageArtifacts.filter((artifact) => artifact.html !== undefined);
 		await Promise.all(
 			changedPages.map((artifact) =>
@@ -440,6 +442,7 @@ async function compileSymbols(graph: SiteGraph, tempDir: string): Promise<Symbol
 		const js = await compileClientBundle(
 			{
 				filename: `symbol-${symbol.id}.svelte`,
+				blockName: symbol.name || symbol.id,
 				html: symbol.html,
 				js: symbol.js,
 				css: processedCss,
@@ -567,6 +570,7 @@ async function compileSectionGroup(
 		const data = contentFor(graph, sectionKind(section), { page })["en"] ?? {};
 		components.push({
 			filename: `symbol-${symbol.id}.svelte`,
+			blockName: symbol.name || symbol.id,
 			html: symbol.html,
 			js: symbol.js,
 			css: await processCss(symbol.css || ""),
@@ -611,6 +615,7 @@ async function compileClientBundle(component: ComponentInput, tempDir: string): 
 			["./entry.js", `export { default } from './${component.filename}';\nexport { hydrate } from 'svelte';`],
 			[`./${component.filename}`, componentSource(component)]
 		]),
+		blockNames: new Map([[`./${component.filename}`, component.blockName]]),
 		svelteOptions: {
 			generate: "client",
 			css: "external",
@@ -628,6 +633,7 @@ async function compileServerBundle(
 ): Promise<{ body: string; head: string }> {
 	const files = new Map<string, string>();
 	const svelteFilenames = new Map<string, string>();
+	const blockNames = new Map<string, string>();
 	files.set("./entry.js", `export { default } from './App.svelte';\n` + components.map((component, index) =>
 		`export { default as component_${index} } from './section-${index}.svelte';`
 	).join("\n"));
@@ -636,11 +642,13 @@ async function compileServerBundle(
 		const virtualPath = `./section-${index}.svelte`;
 		files.set(virtualPath, componentSource(component));
 		svelteFilenames.set(virtualPath, `./${component.filename}`);
+		blockNames.set(virtualPath, component.blockName);
 	});
 
 	const code = await bundleVirtualProject({
 		files,
 		svelteFilenames,
+		blockNames,
 		svelteOptions: {
 			generate: "server",
 			css: "injected",
@@ -674,6 +682,7 @@ async function compileServerBundle(
 export async function bundleVirtualProject({
 	files,
 	svelteFilenames,
+	blockNames,
 	svelteOptions,
 	platform,
 	tempDir,
@@ -681,6 +690,7 @@ export async function bundleVirtualProject({
 }: {
 	files: Map<string, string>;
 	svelteFilenames?: Map<string, string>;
+	blockNames?: Map<string, string>;
 	svelteOptions: Record<string, unknown>;
 	platform: "browser" | "node";
 	tempDir: string;
@@ -699,6 +709,21 @@ export async function bundleVirtualProject({
 			{
 				name: "primo-mcp-virtual-svelte",
 				setup(build) {
+					if (platform === "node") {
+						build.onResolve({ filter: /^https?:\/\//i, namespace: "primo-virtual" }, (args) => {
+							const block = blockNames?.get(args.importer);
+							if (!block) return undefined;
+							const message = `Block ${JSON.stringify(block)} imports ${JSON.stringify(args.path)}. The CLI cannot load URL imports while rendering pages. Publish from the Primo editor to use this import.`;
+							if (args.kind === "import-statement") return { errors: [{ text: message }] };
+							if (args.kind === "dynamic-import") {
+								// Keep browser-only event handlers and onMount imports lazy during SSR.
+								const source = `throw new Error(${JSON.stringify(message)});`;
+								return { path: `data:text/javascript,${encodeURIComponent(source)}`, external: true };
+							}
+							return undefined;
+						});
+					}
+
 					// Re-resolve svelte and its subpaths (svelte/server, svelte/internal/client)
 					// from SVELTE_PACKAGE_DIR instead of PACKAGE_ROOT. Going through
 					// build.resolve — rather than require.resolve — keeps esbuild's export-map
@@ -751,6 +776,17 @@ export async function bundleVirtualProject({
 				}
 			}
 		]
+	}).catch((error: esbuild.BuildFailure) => {
+		const missingImports = error.errors?.flatMap(({ text, location }) => {
+			const prefix = "primo-virtual:";
+			if (!location?.file.startsWith(prefix)) return [];
+			const block = blockNames?.get(location.file.slice(prefix.length));
+			const specifier = /^Could not resolve "([^./#][^":]*)"$/.exec(text)?.[1];
+			if (!block || !specifier) return [];
+			return [`Block ${JSON.stringify(block)} imports ${JSON.stringify(specifier)}, which the CLI could not resolve. For packages available through the Primo editor, publish from the editor.`];
+		});
+		if (!missingImports?.length) throw error;
+		throw new Error([...new Set(missingImports), error.message].join("\n"), { cause: error });
 	});
 
 	const output = result.outputFiles?.[0]?.text;
