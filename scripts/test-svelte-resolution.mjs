@@ -12,6 +12,7 @@
 // Run `npm run build` first (imports from dist/), then `npm run test:resolution`.
 
 import fs from "node:fs/promises";
+import { rejects } from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -95,6 +96,29 @@ let { heading } = $props();
 	const rendered = render(bundle.default, { props: { heading: "resolution works" } });
 	assert(rendered.body.includes("resolution works"), "SSR output did not include the rendered prop.");
 	console.log("server bundle + SSR render from poisoned root: ok");
+
+	const bundleBlock = (specifier, platform) => bundleVirtualProject({
+		files: new Map([
+			["./entry.js", "export { default } from './section-0.svelte';"],
+			["./section-0.svelte", `<script>import label from ${JSON.stringify(specifier)};</script><h1>{label}</h1>`]
+		]),
+		blockNames: new Map([["./section-0.svelte", "Hero banner"]]),
+		svelteOptions: { generate: platform === "node" ? "server" : "client", runes: true },
+		platform,
+		tempDir,
+		packageRoot: poisonedRoot
+	});
+	const url = "https://example.test/label.js";
+	await rejects(bundleBlock(url, "node"), (error) =>
+		error.message.includes('Block "Hero banner"') && error.message.includes(url) && error.message.includes("Publish from the Primo editor")
+	);
+	assert((await bundleBlock(url, "browser")).includes(url), "The browser bundle must preserve URL imports.");
+	await rejects(bundleBlock("@fixture/missing-package", "browser"), (error) =>
+		error.message.includes('Block "Hero banner" imports "@fixture/missing-package"') && error.message.includes("publish from the editor")
+	);
+	await rejects(bundleBlock("./missing-file.js", "node"), (error) =>
+		error.message.includes('Could not resolve "./missing-file.js"') && !error.message.includes("publish from the editor")
+	);
 
 	console.log("svelte resolution regression test: ok");
 } finally {
