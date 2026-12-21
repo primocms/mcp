@@ -231,13 +231,14 @@ function dependencyVersion(name: string): string {
 		directory = parent;
 	}
 }
-const rendererDependencies = ["markdown-it", "zeed-dom", "postcss", "postcss-nested",
+const rendererDependencies = ["domino", "markdown-it", "postcss", "postcss-nested",
 	...Object.keys(JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8")).dependencies)
 		.filter((name) => name.startsWith("@tiptap/"))].sort();
 const COMPILER_PROFILE = ["mcp-publish-v1", svelteCompiler.VERSION, esbuild.version, PRIMO_BASELINE_CSS,
 	rendererDependencies.map((name) => [name, dependencyVersion(name)]),
 	createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url)))
 		.update(readFileSync(new URL("./publish-rich-text.js", import.meta.url)))
+		.update(readFileSync(new URL("./publish-rich-text-extensions.js", import.meta.url)))
 		.update(readFileSync(new URL("./publish-cache.js", import.meta.url))).digest("hex")];
 function inputHash(value: unknown): string {
 	return createHash("sha256").update(JSON.stringify([COMPILER_PROFILE, value])).digest("hex");
