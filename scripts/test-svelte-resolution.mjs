@@ -113,6 +113,26 @@ let { heading } = $props();
 		error.message.includes('Block "Hero banner"') && error.message.includes(url) && error.message.includes("Publish from the Primo editor")
 	);
 	assert((await bundleBlock(url, "browser")).includes(url), "The browser bundle must preserve URL imports.");
+	const dynamicFiles = new Map([
+		["./entry.js", "export { load } from './section-0.js';"],
+		["./section-0.js", `export const load = () => import(${JSON.stringify(url)});`]
+	]);
+	const dynamicOptions = {
+		files: dynamicFiles,
+		blockNames: new Map([["./section-0.js", "Hero banner"]]),
+		svelteOptions: {},
+		tempDir,
+		packageRoot: poisonedRoot
+	};
+	const dynamicServerJs = await bundleVirtualProject({ ...dynamicOptions, platform: "node" });
+	const dynamicBundlePath = path.join(tempDir, "dynamic-server.mjs");
+	await fs.writeFile(dynamicBundlePath, dynamicServerJs);
+	const dynamicBundle = await import(pathToFileURL(dynamicBundlePath).href);
+	await rejects(dynamicBundle.load(), (error) =>
+		error.message.includes('Block "Hero banner"') && error.message.includes(url) && error.message.includes("Publish from the Primo editor")
+	);
+	const dynamicBrowserJs = await bundleVirtualProject({ ...dynamicOptions, platform: "browser" });
+	assert(dynamicBrowserJs.includes(url), "The browser bundle must preserve dynamic URL imports.");
 	await rejects(bundleBlock("@fixture/missing-package", "browser"), (error) =>
 		error.message.includes('Block "Hero banner" imports "@fixture/missing-package"') && error.message.includes("publish from the editor")
 	);

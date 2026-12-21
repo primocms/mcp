@@ -712,8 +712,15 @@ export async function bundleVirtualProject({
 					if (platform === "node") {
 						build.onResolve({ filter: /^https?:\/\//i, namespace: "primo-virtual" }, (args) => {
 							const block = blockNames?.get(args.importer);
-							if (!block || args.kind !== "import-statement") return undefined;
-							return { errors: [{ text: `Block ${JSON.stringify(block)} imports ${JSON.stringify(args.path)}. The CLI cannot load URL imports while rendering pages. Publish from the Primo editor to use this import.` }] };
+							if (!block) return undefined;
+							const message = `Block ${JSON.stringify(block)} imports ${JSON.stringify(args.path)}. The CLI cannot load URL imports while rendering pages. Publish from the Primo editor to use this import.`;
+							if (args.kind === "import-statement") return { errors: [{ text: message }] };
+							if (args.kind === "dynamic-import") {
+								// Keep browser-only event handlers and onMount imports lazy during SSR.
+								const source = `throw new Error(${JSON.stringify(message)});`;
+								return { path: `data:text/javascript,${encodeURIComponent(source)}`, external: true };
+							}
+							return undefined;
 						});
 					}
 
