@@ -45,6 +45,62 @@ Declare the block's editable fields with Svelte 5 `$props()` so runtime data is 
 </style>
 ```
 
+### Browser-only libraries
+
+When you publish with the CLI, Primo renders the block to HTML before a browser opens the page. Load libraries that need the DOM or browser media APIs with a literal `import()` inside Svelte's [`onMount`](https://svelte.dev/docs/svelte/lifecycle-hooks#onMount).
+
+Use `package@1.2.3` or `@scope/package@1.2.3`, optionally followed by an exported subpath such as `/lightbox`. Use an exact version, including all three version numbers. The published page loads these modules from `https://esm.sh` in the visitor's browser. Top-level static imports of these pinned packages will fail during CLI publishing.
+
+For PhotoSwipe, bind the gallery element and load the lightbox on mount. The core module loads when the visitor opens an image.
+
+```svelte
+<script>
+  import { onMount } from 'svelte'
+
+  let gallery = $state()
+
+  onMount(() => {
+    let disposed = false
+    let lightbox
+    import('photoswipe@5.4.4/lightbox').then(({ default: PhotoSwipeLightbox }) => {
+      if (disposed) return
+      lightbox = new PhotoSwipeLightbox({
+        gallery,
+        children: 'a',
+        pswpModule: () => import('photoswipe@5.4.4')
+      })
+      lightbox.init()
+    }).catch(console.error)
+    return () => {
+      disposed = true
+      lightbox?.destroy()
+    }
+  })
+</script>
+
+<svelte:head>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/photoswipe@5.4.4/dist/photoswipe.css" />
+</svelte:head>
+
+<div bind:this={gallery}>
+  <a href="/images/example.jpg" data-pswp-width="1200" data-pswp-height="800">
+    <img src="/images/example-thumb.jpg" alt="Example photo" />
+  </a>
+</div>
+```
+
+For Hls.js, move the top-level `import Hls from 'hls.js'` into `onMount`. With a bound `<video>` element, load `import('hls.js@1.7.5')`, then check `Hls.isSupported()` before creating an instance and attaching it to the video. Call `destroy()` on the instance in the mount cleanup. [Hls.js usage](https://github.com/video-dev/hls.js#using-hlsjs)
+
+#### Direct CDN workaround
+
+If your CLI version predates pinned npm imports, use the same `onMount` pattern with full HTTPS URLs for the JavaScript modules. For a block that already has a top-level CDN import, move that URL into `import()` as well. Use a pinned CDN version so the block keeps loading the same release.
+
+| Module | URL to pass to `import()` |
+| --- | --- |
+| PhotoSwipe lightbox | `https://cdn.jsdelivr.net/npm/photoswipe@5.4.4/dist/photoswipe-lightbox.esm.min.js` |
+| PhotoSwipe core (`pswpModule`) | `https://cdn.jsdelivr.net/npm/photoswipe@5.4.4/dist/photoswipe.esm.min.js` |
+| Hls.js | `https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.mjs` |
+
 ## fields.yaml
 
 A **bare top-level list** of field definitions — no wrapper object.

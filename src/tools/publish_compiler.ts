@@ -676,6 +676,23 @@ async function compileServerBundle(
 	return { body, head: renderedHead };
 }
 
+const VERSIONED_NPM_PACKAGE = /^(?:@[a-zA-Z0-9][a-zA-Z0-9._-]*\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*@/;
+const EXACT_NPM_VERSION = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?$/;
+
+function isPinnedNpmImport(specifier: string): boolean {
+	const packagePrefix = VERSIONED_NPM_PACKAGE.exec(specifier)?.[0];
+	if (!packagePrefix) return false;
+	const [version = "", ...subpath] = specifier.slice(packagePrefix.length).split("/");
+	const exactVersion = EXACT_NPM_VERSION.exec(version);
+	if (!exactVersion || exactVersion[1]?.split(".").some((part) => /^0[0-9]+$/.test(part))) return false;
+	return subpath.every((part) => part !== "." && part !== ".." && /^[a-zA-Z0-9._-]+$/.test(part));
+}
+
+function deferredImportError(message: string): esbuild.OnResolveResult {
+	const source = `throw new Error(${JSON.stringify(message)});`;
+	return { path: `data:text/javascript,${encodeURIComponent(source)}`, external: true };
+}
+
 // Exported for scripts/test-svelte-resolution.mjs. `packageRoot` overrides the
 // resolve base so the test can poison esbuild's walk-up path and prove svelte
 // still resolves through SVELTE_PACKAGE_DIR; production callers never pass it.
@@ -717,12 +734,25 @@ export async function bundleVirtualProject({
 							if (args.kind === "import-statement") return { errors: [{ text: message }] };
 							if (args.kind === "dynamic-import") {
 								// Keep browser-only event handlers and onMount imports lazy during SSR.
-								const source = `throw new Error(${JSON.stringify(message)});`;
-								return { path: `data:text/javascript,${encodeURIComponent(source)}`, external: true };
+								return deferredImportError(message);
 							}
 							return undefined;
 						});
 					}
+
+					build.onResolve({ filter: VERSIONED_NPM_PACKAGE, namespace: "primo-virtual" }, (args) => {
+						const block = blockNames?.get(args.importer);
+						if (!block) return undefined;
+						const context = `Block ${JSON.stringify(block)} imports ${JSON.stringify(args.path)}.`;
+						if (!isPinnedNpmImport(args.path)) {
+							return { errors: [{ text: `${context} Use package@1.2.3 or @scope/package@1.2.3 and an optional package subpath.` }] };
+						}
+						const browserOnly = `${context} Pinned npm imports are browser-only. Load the package with import() inside onMount.`;
+						if (args.kind !== "dynamic-import") return { errors: [{ text: browserOnly }] };
+						if (platform === "node") return deferredImportError(browserOnly);
+						// Match the editor's npm CDN without loading the package in the compiler.
+						return { path: `https://esm.sh/${args.path}`, external: true };
+					});
 
 					// Re-resolve svelte and its subpaths (svelte/server, svelte/internal/client)
 					// from SVELTE_PACKAGE_DIR instead of PACKAGE_ROOT. Going through

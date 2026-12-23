@@ -133,6 +133,25 @@ let { heading } = $props();
 	);
 	const dynamicBrowserJs = await bundleVirtualProject({ ...dynamicOptions, platform: "browser" });
 	assert(dynamicBrowserJs.includes(url), "The browser bundle must preserve dynamic URL imports.");
+
+	const pinned = "@fixture/gallery@1.2.3-rc.1/client/index.js";
+	await rejects(bundleBlock(pinned, "browser"), (error) =>
+		error.message.includes('Block "Hero banner"') && error.message.includes(pinned) && error.message.includes("import() inside onMount")
+	);
+	for (const invalid of ["hls.js@latest", "hls.js@^1.7.5", "hls.js@1.7.5/../other"]) {
+		dynamicFiles.set("./section-0.js", `export const load = () => import(${JSON.stringify(invalid)});`);
+		await rejects(bundleVirtualProject({ ...dynamicOptions, platform: "browser" }), (error) =>
+			error.message.includes('Block "Hero banner"') && error.message.includes(invalid) && error.message.includes("Use package@1.2.3")
+		);
+	}
+	dynamicFiles.set("./section-0.js", `export const load = () => import(${JSON.stringify(pinned)});`);
+	const pinnedBrowserJs = await bundleVirtualProject({ ...dynamicOptions, platform: "browser" });
+	assert(pinnedBrowserJs.includes(`https://esm.sh/${pinned}`), "The browser bundle must load the exact scoped package subpath.");
+	const pinnedServerJs = await bundleVirtualProject({ ...dynamicOptions, platform: "node" });
+	const pinnedBundle = await import(`data:text/javascript,${encodeURIComponent(pinnedServerJs)}`);
+	await rejects(pinnedBundle.load(), (error) =>
+		error.message.includes('Block "Hero banner"') && error.message.includes(pinned) && error.message.includes("import() inside onMount")
+	);
 	await rejects(bundleBlock("@fixture/missing-package", "browser"), (error) =>
 		error.message.includes('Block "Hero banner" imports "@fixture/missing-package"') && error.message.includes("publish from the editor")
 	);
