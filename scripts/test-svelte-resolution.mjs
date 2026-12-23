@@ -134,14 +134,19 @@ let { heading } = $props();
 	const dynamicBrowserJs = await bundleVirtualProject({ ...dynamicOptions, platform: "browser" });
 	assert(dynamicBrowserJs.includes(url), "The browser bundle must preserve dynamic URL imports.");
 
-	const pinned = "@fixture/gallery@1.2.3-rc.1/client/index.js";
+	const pinned = "@fixture/gallery@1.2.3-rc.1/client@web/index+alt~dev.js";
 	await rejects(bundleBlock(pinned, "browser"), (error) =>
 		error.message.includes('Block "Hero banner"') && error.message.includes(pinned) && error.message.includes("import() inside onMount")
 	);
-	for (const invalid of ["hls.js@latest", "hls.js@^1.7.5", "hls.js@1.7.5/../other"]) {
+	for (const [invalid, guidance] of [
+		["hls.js@latest", "Use an exact version"],
+		["hls.js@^1.7.5", "Use an exact version"],
+		["hls.js@1.7.5/../other", "Use a package subpath"],
+		["hls.js@1.7.5/child?query", "Use a package subpath"]
+	]) {
 		dynamicFiles.set("./section-0.js", `export const load = () => import(${JSON.stringify(invalid)});`);
 		await rejects(bundleVirtualProject({ ...dynamicOptions, platform: "browser" }), (error) =>
-			error.message.includes('Block "Hero banner"') && error.message.includes(invalid) && error.message.includes("Use package@1.2.3")
+			error.message.includes('Block "Hero banner"') && error.message.includes(invalid) && error.message.includes(guidance)
 		);
 	}
 	dynamicFiles.set("./section-0.js", `export const load = () => import(${JSON.stringify(pinned)});`);
