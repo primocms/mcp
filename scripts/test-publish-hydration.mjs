@@ -81,3 +81,73 @@ test('empty pages keep site and page-type head content', async () => {
     assert.match(html, /data-primo-baseline/);
   }
 });
+
+const browserImports = {
+  'pinned npm imports': {
+    lightbox: 'photoswipe@5.4.4/lightbox',
+    photoSwipe: 'photoswipe@5.4.4',
+    hls: 'hls.js@1.7.5'
+  },
+  'direct CDN imports': {
+    lightbox: 'https://cdn.jsdelivr.net/npm/photoswipe@5.4.4/dist/photoswipe-lightbox.esm.min.js',
+    photoSwipe: 'https://cdn.jsdelivr.net/npm/photoswipe@5.4.4/dist/photoswipe.esm.min.js',
+    hls: 'https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.mjs'
+  }
+};
+
+for (const [kind, imports] of Object.entries(browserImports)) {
+  test(`PhotoSwipe and Hls.js render and hydrate with ${kind}`, async () => {
+    const graph = fixture();
+    graph.site_symbols.push({
+      id: 'media', name: 'Gallery and video', site: 'site',
+      html: '<p id="gallery">Gallery: {gallery}</p><p id="video">Video: {video}</p>',
+      js: `
+        import { onMount } from 'svelte';
+        let gallery = $state('pending');
+        let video = $state('pending');
+        onMount(async () => {
+          const { default: Lightbox } = await import(${JSON.stringify(imports.lightbox)});
+          const lightbox = new Lightbox({ pswpModule: () => import(${JSON.stringify(imports.photoSwipe)}) });
+          gallery = await lightbox.init();
+          const { default: Hls } = await import(${JSON.stringify(imports.hls)});
+          video = new Hls().attachMedia();
+        });`
+    });
+    graph.page_sections.push({ id: 'media-section', page: 'home', symbol: 'media', index: 2 });
+    const uploads = await compile(graph);
+    const html = uploads.get('pages/home/compiled_html');
+    assert.match(html, /Gallery: pending/);
+    assert.match(html, /Video: pending/);
+
+    const cdnUrl = (specifier) => specifier.startsWith('https://') ? specifier : `https://esm.sh/${specifier}`;
+    const modules = new Map([
+      [cdnUrl(imports.lightbox), 'export default class { constructor({ pswpModule }) { this.load = pswpModule; } async init() { return (await this.load()).default; } }'],
+      [cdnUrl(imports.photoSwipe), 'export default "PhotoSwipe ready";'],
+      [cdnUrl(imports.hls), 'export default class { attachMedia() { return "Hls.js ready"; } }']
+    ]);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      await page.route('**/*', (route) => {
+        const url = new URL(route.request().url());
+        if (modules.has(url.href)) {
+          return route.fulfill({ contentType: 'text/javascript', headers: { 'Access-Control-Allow-Origin': '*' }, body: modules.get(url.href) });
+        }
+        if (url.origin === 'http://publish.test') {
+          const symbol = url.pathname.match(/^\/_symbols\/(\w+)\.js$/)?.[1];
+          if (symbol) return route.fulfill({ contentType: 'text/javascript', body: uploads.get(`site_symbols/${symbol}/compiled_js`) });
+          if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
+        }
+        return route.abort();
+      });
+      await page.goto('http://publish.test/');
+      await page.getByText('Gallery: PhotoSwipe ready').waitFor();
+      await page.getByText('Video: Hls.js ready').waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  });
+}
