@@ -39,12 +39,13 @@
 		"benchmark:publish": "npm run build && node scripts/benchmark-publish.mjs",
 		"test:publish-hydration": "node --test scripts/test-publish-hydration.mjs",
 		"test:site-fields": "node --test scripts/test-site-field-references.mjs",
-		"test:publish-content": "node --test scripts/test-publish-content.mjs scripts/test-publish-renderer-upgrade.mjs scripts/test-review-regressions.mjs"
+		"test:publish-content": "node --test scripts/test-publish-dependencies.mjs scripts/test-publish-content.mjs scripts/test-publish-renderer-upgrade.mjs scripts/test-review-regressions.mjs"
 	},
 	"engines": {
 		"node": ">=18.18"
 	},
 	"dependencies": {
+		"@jitl/quickjs-wasmfile-release-sync": "0.32.0",
 		"@modelcontextprotocol/sdk": "^1.31.0",
 		"@tiptap/core": "3.32.0",
 		"@tiptap/extension-highlight": "3.32.0",
@@ -60,6 +61,7 @@
 		"markdown-it": "^14.3.3",
 		"postcss": "^8.5.23",
 		"postcss-nested": "^7.0.2",
+		"quickjs-emscripten-core": "0.32.0",
 		"svelte": "^5.55.7"
 	},
 	"devDependencies": {
