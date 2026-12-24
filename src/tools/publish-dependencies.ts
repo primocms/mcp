@@ -35,6 +35,8 @@ function externalPackage(id: string): Package | undefined {
 	if (selector && !isExactVersion(selector) && !(explicit && /^\d+(?:\.\d+)?$/.test(selector))) return;
 	if (!explicit && !selector) {
 		if (name.startsWith("@")) return;
+		// An installed package may expose only an ESM "import" condition.
+		try { import.meta.resolve(id); return; } catch { /* Also check CommonJS and older Node versions. */ }
 		try { require.resolve(id); return; } catch { /* Uninstalled public package. */ }
 	}
 	return { cdn, name, selector, subpath };
@@ -120,6 +122,22 @@ async function pin(pkg: Package, dir: string, downloads: Downloads): Promise<str
 	return version;
 }
 
+// Package-root URLs lack a trailing slash. jsDelivr identifies the actual
+// (possibly nested) entry in its generated banner, esm.sh in a response header.
+function entryBase(url: string, prefix: string, headers: Headers, source: string): string {
+	if (new URL(url).pathname + "/" !== new URL(prefix).pathname) return url;
+	const banner = source.startsWith("/**") ? source.slice(0, 1024).split("*/", 1)[0] : "";
+	const entry = url.startsWith(jsdelivr)
+		? /^\s*\* Original file: (\/npm\/[^\s*]+)/m.exec(banner ?? "")?.[1]
+		: headers.get("x-esm-path");
+	if (!entry) return prefix;
+	const base = new URL(entry, url).href;
+	if (!base.startsWith(prefix) || /[\\%?#]/.test(entry)) {
+		throw new Error("CDN entry must stay within the pinned package.");
+	}
+	return base;
+}
+
 // Bundle the entire graph before it enters the renderer. The namespace is
 // closed: a remote import must never fall through to local esbuild resolution.
 async function bundle(url: string, prefix: string, downloads: Downloads): Promise<string> {
@@ -131,14 +149,15 @@ async function bundle(url: string, prefix: string, downloads: Downloads): Promis
 				build.onResolve({ filter: /.*/ }, args => {
 					if (args.kind === "entry-point") return { path: url, namespace: "cdn" };
 					if (/^(?:\.\.?\/|\/[^/])/.test(args.path) && !/[\\%?#]/.test(args.path)) {
-						const child = new URL(args.path, args.importer).href;
+						const child = new URL(args.path, args.pluginData ?? args.importer).href;
 						if (child.startsWith(prefix)) return { path: child, namespace: "cdn" };
 					}
 					throw new Error("CDN dependency imports must stay within the pinned package.");
 				});
-				build.onLoad({ filter: /.*/, namespace: "cdn" }, async args => ({
-					contents: (await downloads.get(args.path)).source, loader: "js"
-				}));
+				build.onLoad({ filter: /.*/, namespace: "cdn" }, async args => {
+					const { source, headers } = await downloads.get(args.path);
+					return { contents: source, loader: "js", pluginData: entryBase(args.path, prefix, headers, source) };
+				});
 			}
 		}]
 	});

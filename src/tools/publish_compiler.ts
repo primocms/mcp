@@ -643,6 +643,29 @@ async function compileClientBundle(component: ComponentInput, tempDir: string): 
 	});
 }
 
+// Each remote section gets its own bundle and guest. Never pass sibling
+// components, page head data or other sections' props into that guest.
+async function renderRemoteSection(component: ComponentInput, tempDir: string) {
+	const filename = "./" + component.filename;
+	try {
+		const code = await bundleVirtualProject({
+			files: new Map([
+				["./entry.js", `export { default } from '${filename}'; export { render } from 'svelte/server';`],
+				[filename, componentSource(component)]
+			]),
+			blockNames: new Map([[filename, component.blockName]]),
+			svelteOptions: { generate: "server", css: "injected", runes: true },
+			platform: "node",
+			dependencies: component.dependencies,
+			tempDir
+		});
+		return await isolatedRender(code, component.data);
+	} catch (error) {
+		const imports = Array.from(component.dependencies!.keys()).join(", ");
+		throw new Error(`Isolated rendering failed for "${component.blockName}" (${imports}): ${String(error)}. For browser-only libraries use import() inside onMount or publish from the editor.`, { cause: error });
+	}
+}
+
 async function compileServerBundle(
 	components: ComponentInput[],
 	head: CompileHead,
@@ -651,21 +674,19 @@ async function compileServerBundle(
 	const files = new Map<string, string>();
 	const svelteFilenames = new Map<string, string>();
 	const blockNames = new Map<string, string>();
-	files.set("./entry.js", `export { default } from './App.svelte';\n` + components.map((component, index) =>
-		`export { default as component_${index} } from './section-${index}.svelte';`
-	).join("\n"));
+	const exports = ["export { default } from './App.svelte';"];
 	files.set("./App.svelte", appWrapperSource([], head));
 	components.forEach((component, index) => {
+		if (component.dependencies?.size) return;
 		const virtualPath = `./section-${index}.svelte`;
+		exports.push(`export { default as component_${index} } from '${virtualPath}';`);
 		files.set(virtualPath, componentSource(component));
 		svelteFilenames.set(virtualPath, `./${component.filename}`);
 		blockNames.set(virtualPath, component.blockName);
 	});
+	files.set("./entry.js", exports.join("\n"));
 
-	const dependencies = new Map(components.flatMap(c => Array.from(c.dependencies ?? [])));
-	if (dependencies.size) files.set("./entry.js", files.get("./entry.js") + '\nexport { render } from "svelte/server";');
 	const code = await bundleVirtualProject({
-		dependencies,
 		files,
 		svelteFilenames,
 		blockNames,
@@ -678,19 +699,6 @@ async function compileServerBundle(
 		tempDir
 	});
 
-	if (dependencies.size) {
-		try {
-			const results = await isolatedRender(code, [{ head_props: head.data }, ...components.map(c => c.data)]);
-			return {
-				head: results.map(result => result.head).join(""),
-				body: components.map((c, i) => (c.wrapper_start ?? "") + results[i + 1]!.body + (c.wrapper_end ?? "")).join("")
-			};
-		} catch (error) {
-			const names = components.filter(c => c.dependencies?.size).map(c =>
-				`"${c.blockName}" (${Array.from(c.dependencies!.keys()).join(", ")})`).join(", ");
-			throw new Error(`Isolated rendering failed for ${names}: ${String(error)}. For browser-only libraries use import() inside onMount or publish from the editor.`, { cause: error });
-		}
-	}
 	const bundlePath = path.join(tempDir, `server-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
 	await fs.writeFile(bundlePath, code);
 	const module = (await import(`${pathToFileURL(bundlePath).href}?t=${Date.now()}`)) as { default: unknown };
@@ -702,7 +710,9 @@ async function compileServerBundle(
 	let body = "";
 	let renderedHead = result.head;
 	for (const [index, component] of components.entries()) {
-		const rendered = renderComponent((module as unknown as Record<string, unknown>)[`component_${index}`], { props: component.data });
+		const rendered = component.dependencies?.size
+			? await renderRemoteSection(component, tempDir)
+			: renderComponent((module as unknown as Record<string, unknown>)[`component_${index}`], { props: component.data });
 		body += (component.wrapper_start ?? "") + rendered.body + (component.wrapper_end ?? "");
 		renderedHead += rendered.head;
 	}

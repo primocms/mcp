@@ -103,7 +103,7 @@ test('remote SSR receives no Node or network capabilities and DOM failures prece
 });
 
 test('isolated renders have a bounded execution time', { timeout: 12000 }, async () => {
-  await assert.rejects(isolatedRender('while (true) {}', []), /interrupted|timed out/);
+  await assert.rejects(isolatedRender('while (true) {}', {}), /interrupted|timed out/);
 });
 
 test('unsupported sources are never sent to a CDN', async t => {
@@ -151,4 +151,64 @@ test('offline mode never sends an unresolved package name to the CDN', async t =
     if (before === undefined) delete process.env.PRIMO_DEPENDENCIES_OFFLINE;
     else process.env.PRIMO_DEPENDENCIES_OFFLINE = before;
   }
+});
+
+test('installed import-only packages stay local without a CDN lookup', async t => {
+  await cache(t);
+  const graph = site("import isReference from 'is-reference'; const value = typeof isReference;");
+  const result = await publish(graph, { cdn: () => assert.fail('installed module must stay local') });
+  assert.match(result.artifacts.get('pages/home/compiled_html'), /<p>function<\/p>/);
+});
+
+test('jsDelivr root imports resolve children relative to the original file, including nested entries', async t => {
+  await cache(t);
+  for (const [name, dir] of [['nanoid', ''], ['nested', 'dist/']]) {
+    const pkg = '/npm/' + name + '@5.1.6';
+    const root = 'https://cdn.jsdelivr.net' + pkg;
+    const graph = site(`import { urlAlphabet as value } from '${root}';`);
+    const result = await publish(graph, { cdn: url => {
+      if (url === root) return moduleResponse(`/**
+ * Minified by jsDelivr using Terser v5.39.0.
+ * Original file: ${pkg}/${dir}index.browser.js
+ */
+export {urlAlphabet} from "./url-alphabet/index.js";`);
+      assert.equal(url, root + '/' + dir + 'url-alphabet/index.js');
+      return moduleResponse('export const urlAlphabet = "alphabet";');
+    } });
+    assert.match(result.artifacts.get('pages/home/compiled_html'), /<p>alphabet<\/p>/);
+  }
+});
+
+test('CDN entry metadata cannot resolve imports outside the pinned package', async t => {
+  await cache(t);
+  let calls = 0;
+  const graph = site("import value from 'https://cdn.jsdelivr.net/npm/demo@1.0.0';");
+  await assert.rejects(publish(graph, { cdn: () => {
+    calls++;
+    return moduleResponse('/**\n * Original file: /npm/other@1.0.0/index.js\n */\nexport {default} from "./a.js";');
+  } }), /pinned package/);
+  assert.equal(calls, 1);
+});
+
+test('remote sections get independent runtimes and local siblings retain Intl and head order', async t => {
+  await cache(t);
+  const graph = site("import value from 'demo@1.0.0';", '<svelte:head><meta name="remote" /></svelte:head><p>{value}</p>');
+  graph.site.head = '<title>Only once</title>';
+  graph.site_symbols.push({
+    id: 'local', site: 'site',
+    js: "const formatted = new Intl.NumberFormat('en-US').format(4321);",
+    html: '<svelte:head><meta name="local" /></svelte:head><p>{formatted}</p>'
+  });
+  graph.page_sections.push(
+    { id: 'local-section', page: 'home', symbol: 'local', index: 3 },
+    { id: 'player-two', page: 'home', symbol: 'media', index: 4 }
+  );
+  const { artifacts } = await publish(graph, { cdn: () => moduleResponse(
+    'export default globalThis.used ? "reused" : "fresh"; globalThis.used = true;'
+  ) });
+  const html = artifacts.get('pages/home/compiled_html');
+  assert.equal(html.split('<title>Only once</title>').length, 2);
+  assert.match(html, /name="remote".*name="local".*name="remote"/s);
+  assert.match(html, /<p>fresh<\/p>.*<p>4,321<\/p>.*<p>fresh<\/p>/s);
+  assert.doesNotMatch(html, /reused/);
 });

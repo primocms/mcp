@@ -20,13 +20,10 @@ async function evaluate(source: string): Promise<void> {
 
 if (parentPort && workerData?.primoIsolate === true) await evaluate(workerData.source);
 
-export function isolatedRender(code: string, props: unknown[]): Promise<{ body: string; head: string }[]> {
+export function isolatedRender(code: string, props: Record<string, unknown>): Promise<{ body: string; head: string }> {
 	const source = `${code}
-JSON.stringify(JSON.parse(${JSON.stringify(JSON.stringify(props))}).map((props, i) => {
-	const component = i === 0 ? page.default : page['component_' + (i - 1)];
-	const { body, head } = page.render(component, { props });
-	return { body, head };
-}))`;
+const { body, head } = page.render(page.default, { props: JSON.parse(${JSON.stringify(JSON.stringify(props))}) });
+JSON.stringify({ body, head })`;
 	return new Promise((resolve, reject) => {
 		const worker = new Worker(new URL(import.meta.url), {
 			workerData: { primoIsolate: true, source }, env: {}, execArgv: [],
@@ -46,12 +43,11 @@ JSON.stringify(JSON.parse(${JSON.stringify(JSON.stringify(props))}).map((props, 
 			void worker.terminate();
 			try {
 				if (error != null) throw new Error(error);
-				const sections = JSON.parse(result);
-				if (!Array.isArray(sections) || sections.length !== props.length ||
-					sections.some(item => typeof item?.body !== "string" || typeof item?.head !== "string")) {
+				const section = JSON.parse(result);
+				if (typeof section?.body !== "string" || typeof section?.head !== "string") {
 					throw new Error("Invalid isolated render result.");
 				}
-				resolve(sections);
+				resolve(section);
 			} catch (cause) { reject(cause); }
 		});
 	});

@@ -60,7 +60,7 @@ Use `onMount` for any code that needs the DOM, including creating a player or li
 - Primo resolves missing unscoped packages through esm.sh. Use an exact version for scoped packages, such as `@scope/package@1.2.3`. Direct HTTPS package URLs on esm.sh and cdn.jsdelivr.net/npm/ also support major and minor versions. Redirects, query strings and dependencies that still require imports outside their pinned package after CDN bundling are unsupported.
 - On first use, Primo records the exact version per CMS, site and package selector under `~/.primo/dependencies/v1/`. It checks cached bundles against their SHA-256 digests before reuse. Use explicit versions in source for consistent builds on different machines or to upgrade a pin. A new machine or an empty cache can resolve a floating import differently.
 - Set `PRIMO_DEPENDENCIES_OFFLINE=1` to prevent compiler downloads. A missing package then stops publication. This setting does not affect the browser or the CLI's connection to the CMS.
-- Only use packages you trust. The compiler sends package names and paths to the CDN. Section groups with remote modules render in a time- and memory-limited QuickJS runtime without Node APIs, network access or a DOM. Published scripts run in the visitor's browser with the page's privileges. The first download trusts the CDN.
+- Only use packages you trust. The compiler sends package names and paths to the CDN. Each section with remote imports renders in its own time- and memory-limited QuickJS runtime without Node APIs, network access, Intl or a DOM. Other sections continue to render in Node. Published scripts run in the visitor's browser with the page's privileges. The first download trusts the CDN.
 
 ### Browser-only libraries
 
