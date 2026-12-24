@@ -11,6 +11,8 @@ import postcss from "postcss";
 import postcssNested from "postcss-nested";
 import * as svelteCompiler from "svelte/compiler";
 import { render } from "svelte/server";
+import { isExactVersion, prepareDependencies, type Dependencies } from "./publish-dependencies.js";
+import { isolatedRender } from "./publish-isolate.js";
 import { cachedScriptVersion, pageFileMatches, pageFileName, scriptFileName } from "./publish-cache.js";
 import { renderRichText } from "./publish-rich-text.js";
 
@@ -122,6 +124,7 @@ type PageTypeRecord = RecordBase & {
 };
 
 type SymbolRecord = RecordBase & {
+	dependencies?: Dependencies;
 	name?: string;
 	html: string;
 	css: string;
@@ -193,6 +196,7 @@ type SiteGraph = {
 };
 
 type ComponentInput = {
+	dependencies?: Dependencies;
 	filename: string;
 	blockName: string;
 	html: string;
@@ -232,7 +236,7 @@ function dependencyVersion(name: string): string {
 		directory = parent;
 	}
 }
-const rendererDependencies = ["domino", "markdown-it", "postcss", "postcss-nested",
+const rendererDependencies = ["quickjs-emscripten-core", "@jitl/quickjs-wasmfile-release-sync", "domino", "markdown-it", "postcss", "postcss-nested",
 	...Object.keys(JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8")).dependencies)
 		.filter((name) => name.startsWith("@tiptap/"))].sort();
 const COMPILER_PROFILE = ["mcp-publish-v1", svelteCompiler.VERSION, esbuild.version, PRIMO_BASELINE_CSS,
@@ -240,6 +244,8 @@ const COMPILER_PROFILE = ["mcp-publish-v1", svelteCompiler.VERSION, esbuild.vers
 	createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url)))
 		.update(readFileSync(new URL("./publish-rich-text.js", import.meta.url)))
 		.update(readFileSync(new URL("./publish-rich-text-extensions.js", import.meta.url)))
+		.update(readFileSync(new URL("./publish-dependencies.js", import.meta.url)))
+		.update(readFileSync(new URL("./publish-isolate.js", import.meta.url)))
 		.update(readFileSync(new URL("./publish-cache.js", import.meta.url))).digest("hex")];
 function inputHash(value: unknown): string {
 	return createHash("sha256").update(JSON.stringify([COMPILER_PROFILE, value])).digest("hex");
@@ -286,6 +292,8 @@ export async function compileAndUploadPublishArtifacts(
         contentFor(graph, { kind: "site", entity: graph.site }, { page });
         contentFor(graph, { kind: "page", entity: page }, { page });
     }
+	const dependencies = await prepareDependencies(apiUrl, site.id, graph.symbols);
+	for (const symbol of graph.symbols) symbol.dependencies = dependencies.get(symbol.id);
 	const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "primo-mcp-publish-"));
 
 	try {
@@ -416,6 +424,10 @@ async function fetchAll<T>(
 	return items;
 }
 
+function dependencyFingerprint(symbol: SymbolRecord) {
+	return Array.from(symbol.dependencies ?? [], ([id, dep]) => [id, dep.fingerprint]);
+}
+
 async function compileSymbols(graph: SiteGraph, tempDir: string): Promise<SymbolArtifact[]> {
 	const artifacts: SymbolArtifact[] = [];
 
@@ -425,6 +437,7 @@ async function compileSymbols(graph: SiteGraph, tempDir: string): Promise<Symbol
 		const processedCss = await processCss(symbol.css || "");
 		const symbolFields = graph.symbolFields.filter((field) => field.symbol === symbol.id);
 		const hash = inputHash({ html: symbol.html, js: symbol.js, css: processedCss,
+			dependencies: dependencyFingerprint(symbol),
 			fieldKeys: symbolFields.map((field) => field.key).filter(Boolean) });
 		const version = cachedScriptVersion(symbol.compiled_js, symbol.compiled_js_hash, hash);
 		if (version) {
@@ -443,6 +456,7 @@ async function compileSymbols(graph: SiteGraph, tempDir: string): Promise<Symbol
 			{
 				filename: `symbol-${symbol.id}.svelte`,
 				blockName: symbol.name || symbol.id,
+				dependencies: symbol.dependencies,
 				html: symbol.html,
 				js: symbol.js,
 				css: processedCss,
@@ -498,6 +512,7 @@ async function compilePages(graph: SiteGraph, tempDir: string, versions: Map<str
 					data: contentFor(graph, sectionKind(section), { page })["en"] ?? {},
 					// Include every source, even blocks without client-side JavaScript.
 					source: symbol ? { html: symbol.html, js: symbol.js, css: await processCss(symbol.css || "") } : null,
+					dependencies: symbol && dependencyFingerprint(symbol),
 					version: versions.get(section.symbol) ?? null };
 			}))
 		});
@@ -571,6 +586,7 @@ async function compileSectionGroup(
 		components.push({
 			filename: `symbol-${symbol.id}.svelte`,
 			blockName: symbol.name || symbol.id,
+			dependencies: symbol.dependencies,
 			html: symbol.html,
 			js: symbol.js,
 			css: await processCss(symbol.css || ""),
@@ -622,6 +638,7 @@ async function compileClientBundle(component: ComponentInput, tempDir: string): 
 			runes: true
 		},
 		platform: "browser",
+		dependencies: component.dependencies,
 		tempDir
 	});
 }
@@ -645,7 +662,10 @@ async function compileServerBundle(
 		blockNames.set(virtualPath, component.blockName);
 	});
 
+	const dependencies = new Map(components.flatMap(c => Array.from(c.dependencies ?? [])));
+	if (dependencies.size) files.set("./entry.js", files.get("./entry.js") + '\nexport { render } from "svelte/server";');
 	const code = await bundleVirtualProject({
+		dependencies,
 		files,
 		svelteFilenames,
 		blockNames,
@@ -658,6 +678,19 @@ async function compileServerBundle(
 		tempDir
 	});
 
+	if (dependencies.size) {
+		try {
+			const results = await isolatedRender(code, [{ head_props: head.data }, ...components.map(c => c.data)]);
+			return {
+				head: results.map(result => result.head).join(""),
+				body: components.map((c, i) => (c.wrapper_start ?? "") + results[i + 1]!.body + (c.wrapper_end ?? "")).join("")
+			};
+		} catch (error) {
+			const names = components.filter(c => c.dependencies?.size).map(c =>
+				`"${c.blockName}" (${Array.from(c.dependencies!.keys()).join(", ")})`).join(", ");
+			throw new Error(`Isolated rendering failed for ${names}: ${String(error)}. For browser-only libraries use import() inside onMount or publish from the editor.`, { cause: error });
+		}
+	}
 	const bundlePath = path.join(tempDir, `server-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
 	await fs.writeFile(bundlePath, code);
 	const module = (await import(`${pathToFileURL(bundlePath).href}?t=${Date.now()}`)) as { default: unknown };
@@ -677,12 +710,10 @@ async function compileServerBundle(
 }
 
 const VERSIONED_NPM_PACKAGE = /^(?:@[a-zA-Z0-9][a-zA-Z0-9._-]*\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*@/;
-const EXACT_NPM_VERSION = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?$/;
 
 function pinnedNpmImportError(versionAndSubpath: string): string | undefined {
 	const [version = "", ...subpath] = versionAndSubpath.split("/");
-	const exactVersion = EXACT_NPM_VERSION.exec(version);
-	if (!exactVersion || exactVersion[1]?.split(".").some((part) => /^0[0-9]+$/.test(part))) {
+	if (!isExactVersion(version)) {
 		return "Use an exact version such as package@1.2.3 or @scope/package@1.2.3.";
 	}
 	if (subpath.some((part) => part === "." || part === ".." || !/^[a-zA-Z0-9._@+~-]+$/.test(part))) {
@@ -706,6 +737,7 @@ export async function bundleVirtualProject({
 	svelteOptions,
 	platform,
 	tempDir,
+	dependencies,
 	packageRoot = PACKAGE_ROOT
 }: {
 	files: Map<string, string>;
@@ -714,12 +746,15 @@ export async function bundleVirtualProject({
 	svelteOptions: Record<string, unknown>;
 	platform: "browser" | "node";
 	tempDir: string;
+	dependencies?: Dependencies;
 	packageRoot?: string;
 }): Promise<string> {
+	const isolated = platform === "node" && Boolean(dependencies?.size);
 	const result = await esbuild.build({
 		entryPoints: ["./entry.js"],
 		bundle: true,
-		format: "esm",
+		format: isolated ? "iife" : "esm",
+		globalName: isolated ? "page" : undefined,
 		platform,
 		absWorkingDir: packageRoot,
 		write: false,
@@ -729,6 +764,20 @@ export async function bundleVirtualProject({
 			{
 				name: "primo-mcp-virtual-svelte",
 				setup(build) {
+					if (dependencies?.size) {
+						build.onResolve({ filter: /.*/, namespace: "primo-virtual" }, args => {
+							if (args.kind === "import-statement" && blockNames?.has(args.importer) && dependencies.has(args.path)) {
+								return { path: args.path, namespace: "primo-cdn" };
+							}
+							return undefined;
+						});
+						build.onLoad({ filter: /.*/, namespace: "primo-cdn" }, args => ({
+							contents: dependencies.get(args.path)![platform], loader: "js"
+						}));
+						build.onResolve({ filter: /.*/, namespace: "primo-cdn" }, () => ({
+							errors: [{ text: "Unexpected external import in bundled CDN module." }]
+						}));
+					}
 					if (platform === "node") {
 						build.onResolve({ filter: /^https?:\/\//i, namespace: "primo-virtual" }, (args) => {
 							const block = blockNames?.get(args.importer);

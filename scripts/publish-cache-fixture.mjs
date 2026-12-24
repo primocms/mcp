@@ -26,7 +26,7 @@ const stores = new WeakMap();
 
 // Persist the real artifact metadata and PocketBase-style file names so repeat
 // publishes exercise skip decisions, including after a fresh graph fetch.
-export async function publish(fixture, { failUpload, uploads = new Map(), compiler = compileAndUploadPublishArtifacts } = {}) {
+export async function publish(fixture, { cdn, failUpload, uploads = new Map(), compiler = compileAndUploadPublishArtifacts } = {}) {
   let store = stores.get(fixture);
   if (!store) {
     store = { artifacts: new Map(), sequence: 0 };
@@ -36,6 +36,7 @@ export async function publish(fixture, { failUpload, uploads = new Map(), compil
   }
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options = {}) => {
+    if (cdn && new URL(url).origin !== 'http://compiler.test') return cdn(url, options);
     const match = new URL(url).pathname.match(/^\/api\/collections\/([^/]+)\/records(?:\/([^/]+))?$/);
     assert(match, `Unexpected request: ${url}`);
     const [, collection, id] = match;

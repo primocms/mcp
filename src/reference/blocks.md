@@ -45,11 +45,28 @@ Declare the block's editable fields with Svelte 5 `$props()` so runtime data is 
 </style>
 ```
 
+### Static package imports
+
+The CLI bundles public JavaScript modules for both rendering and hydration. These imports work without a site-level `package.json`:
+
+```js
+import Hls from 'hls.js'
+import PhotoSwipeLightbox from 'https://cdn.jsdelivr.net/npm/photoswipe@5/dist/photoswipe-lightbox.esm.min.js'
+import { format } from 'date-fns@4.1.0'
+```
+
+Use `onMount` for any code that needs the DOM, including creating a player or lightbox. A module that accesses the DOM as soon as it loads needs a dynamic import instead.
+
+- Primo resolves missing unscoped packages through esm.sh. Use an exact version for scoped packages, such as `@scope/package@1.2.3`. Direct HTTPS package URLs on esm.sh and cdn.jsdelivr.net/npm/ also support major and minor versions. Redirects, query strings and dependencies that still require imports outside their pinned package after CDN bundling are unsupported.
+- On first use, Primo records the exact version per CMS, site and package selector under `~/.primo/dependencies/v1/`. It checks cached bundles against their SHA-256 digests before reuse. Use explicit versions in source for consistent builds on different machines or to upgrade a pin. A new machine or an empty cache can resolve a floating import differently.
+- Set `PRIMO_DEPENDENCIES_OFFLINE=1` to prevent compiler downloads. A missing package then stops publication. This setting does not affect the browser or the CLI's connection to the CMS.
+- Only use packages you trust. The compiler sends package names and paths to the CDN. Section groups with remote modules render in a time- and memory-limited QuickJS runtime without Node APIs, network access or a DOM. Published scripts run in the visitor's browser with the page's privileges. The first download trusts the CDN.
+
 ### Browser-only libraries
 
 When you publish with the CLI, Primo renders the block to HTML before a browser opens the page. Load libraries that need the DOM or browser media APIs with a literal `import()` inside Svelte's [`onMount`](https://svelte.dev/docs/svelte/lifecycle-hooks#onMount).
 
-Use `package@1.2.3` or `@scope/package@1.2.3`, optionally followed by an exported subpath such as `/lightbox`. Use an exact version, including all three version numbers. The published page loads these modules from `https://esm.sh` in the visitor's browser. Top-level static imports of these pinned packages will fail during CLI publishing.
+Use `package@1.2.3` or `@scope/package@1.2.3`, optionally followed by an exported subpath such as `/lightbox`. Use an exact version, including all three version numbers. The published page loads these modules from `https://esm.sh` in the visitor's browser.
 
 For PhotoSwipe, bind the gallery element and load the lightbox on mount. The core module loads when the visitor opens an image.
 
@@ -89,11 +106,11 @@ For PhotoSwipe, bind the gallery element and load the lightbox on mount. The cor
 </div>
 ```
 
-For Hls.js, move the top-level `import Hls from 'hls.js'` into `onMount`. With a bound `<video>` element, load `import('hls.js@1.7.5')`, then check `Hls.isSupported()` before creating an instance and attaching it to the video. Call `destroy()` on the instance in the mount cleanup. [Hls.js usage](https://github.com/video-dev/hls.js#using-hlsjs)
+To defer Hls.js until the browser mounts a bound `<video>` element, load `import('hls.js@1.7.5')`, then check `Hls.isSupported()` before creating an instance and attaching it to the video. Call `destroy()` on the instance in the mount cleanup. [Hls.js usage](https://github.com/video-dev/hls.js#using-hlsjs)
 
 #### Direct CDN workaround
 
-If your CLI version predates pinned npm imports, use the same `onMount` pattern with full HTTPS URLs for the JavaScript modules. For a block that already has a top-level CDN import, move that URL into `import()` as well. Use a pinned CDN version so the block keeps loading the same release.
+If your CLI version predates pinned npm imports, use the same `onMount` pattern with full HTTPS URLs for the JavaScript modules. If an older CLI rejects a top-level CDN import, move the URL into `import()` as well. Use a pinned CDN version so the block keeps loading the same release.
 
 | Module | URL to pass to `import()` |
 | --- | --- |
